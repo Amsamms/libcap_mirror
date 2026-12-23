@@ -399,6 +399,7 @@ static int _cap_set_mode(struct syscaller_s *sc, cap_mode_t flavor)
 	_cap_set_proc(sc, working);
     if (ret == 0) {
 	cap_flag_t c;
+	int drop_errno = 0;
 
 	switch (flavor) {
 	case CAP_MODE_NOPRIV:
@@ -423,12 +424,19 @@ static int _cap_set_mode(struct syscaller_s *sc, cap_mode_t flavor)
 	    /* just for "case CAP_MODE_NOPRIV:" */
 
 	    for (c = 0; cap_get_bound(c) >= 0; c++) {
-		(void) _cap_drop_bound(sc, c);
+		if (_cap_drop_bound(sc, c)) {
+		    drop_errno = errno;
+		}
 	    }
 	    (void) cap_clear_flag(working, CAP_PERMITTED);
 
 	    /* for good measure */
 	    _cap_set_no_new_privs(sc);
+
+	    if (drop_errno) {
+		errno = drop_errno;
+		ret = -1;
+	    }
 	    break;
 	case CAP_MODE_HYBRID:
 	    ret = _cap_set_secbits(sc, 0);

@@ -134,11 +134,13 @@ func GetMode() Mode {
 // unrecognized libcap security mode.
 var ErrBadMode = errors.New("unsupported mode")
 
-func (sc *syscaller) setMode(m Mode) error {
+func (sc *syscaller) setMode(m Mode) (err error) {
 	w := GetProc()
 	defer func() {
 		w.ClearFlag(Effective)
-		sc.setProc(w)
+		if err2 := sc.setProc(w); err == nil {
+			err = err2
+		}
 	}()
 
 	if err := w.SetFlag(Effective, true, SETPCAP); err != nil {
@@ -173,14 +175,21 @@ func (sc *syscaller) setMode(m Mode) error {
 		return nil
 	}
 
-	for c := Value(0); sc.dropBound(c) == nil; c++ {
+	// Try to drop all of them, but remember the first failure.
+	for c := Value(0); ; c++ {
+		if _, err2 := GetBound(c); err2 != nil {
+			break
+		}
+		if err2 := sc.dropBound(c); err == nil {
+			err = err2
+		}
 	}
 	w.ClearFlag(Permitted)
 
 	// For good measure.
 	sc.prctlwcall6(prSetNoNewPrivs, 1, 0, 0, 0, 0)
 
-	return nil
+	return err
 }
 
 // Set attempts to enter the specified mode. An attempt is made to

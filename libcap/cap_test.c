@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 
 #include "libcap.h"
 
@@ -374,6 +376,72 @@ static int test_cap_from_name(void)
     return retval;
 }
 
+/*
+ * test_set_mode uses system calls that change nothing. The one to drop
+ * the bad_bound value fails, as does the bad_capset'th call to capset.
+ */
+static long int bad_bound;
+static int drops, capsets, bad_capset;
+
+static long int fake_syscall3(long int syscall_nr,
+			      long int arg1, long int arg2, long int arg3)
+{
+    if (syscall_nr == SYS_capset && ++capsets == bad_capset) {
+	errno = EACCES;
+	return -1;
+    }
+    if (syscall_nr == SYS_prctl && arg1 == PR_CAPBSET_DROP) {
+	drops++;
+	if (arg2 == bad_bound) {
+	    errno = EPERM;
+	    return -1;
+	}
+    }
+    return 0;
+}
+
+static long int fake_syscall6(long int syscall_nr,
+			      long int arg1, long int arg2, long int arg3,
+			      long int arg4, long int arg5, long int arg6)
+{
+    return 0;
+}
+
+static int test_set_mode(void)
+{
+    static const struct {
+	int bad_bound, bad_capset, want, want_errno;
+    } vs[] = {
+	{ -1, 0, 0, 0 },
+	{ 0, 0, -1, EPERM },
+	{ CAP_SETPCAP, 0, -1, EPERM },
+	{ -1, 2, -1, EACCES },
+    };
+    int i, retval = 0;
+
+    _libcap_overrode_syscalls = 1;
+    cap_set_syscall(fake_syscall3, fake_syscall6);
+    for (i = 0; i < sizeof(vs)/sizeof(*vs); i++) {
+	bad_bound = vs[i].bad_bound;
+	bad_capset = vs[i].bad_capset;
+	drops = capsets = 0;
+	errno = 0;
+	int ret = cap_set_mode(CAP_MODE_NOPRIV);
+	if (ret != vs[i].want || (ret && errno != vs[i].want_errno)) {
+	    printf("test_set_mode[%d]: got=%d (errno=%d), want=%d (errno=%d)\n",
+		   i, ret, errno, vs[i].want, vs[i].want_errno);
+	    retval = -1;
+	}
+	if (drops != cap_max_bits() || capsets != 2) {
+	    printf("test_set_mode[%d]: got drops=%d capsets=%d, want %d and 2\n",
+		   i, drops, capsets, cap_max_bits());
+	    retval = -1;
+	}
+    }
+    cap_set_syscall(NULL, NULL);
+    return retval;
+}
+
 int main(int argc, char **argv) {
     int result = 0;
 
@@ -398,6 +466,9 @@ int main(int argc, char **argv) {
     printf("test_cap_from_name: being called\n");
     fflush(stdout);
     result = test_cap_from_name() | result;
+    printf("test_set_mode: being called\n");
+    fflush(stdout);
+    result = test_set_mode() | result;
     printf("tested\n");
     fflush(stdout);
 
